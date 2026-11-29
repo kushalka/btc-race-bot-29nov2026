@@ -7,7 +7,7 @@ import { runBars, type BarsState, type BuyInput, type SellInput } from './vendor
 const SYMBOL = 'CBBTC';
 const LOOK = 120;
 const ENTRY_BPS = 10;
-const EXIT_BPS = -20;
+const EXIT_BPS = -30;
 const TAKE_NUM = 102n; // +2% of cost (value * 100 >= cost * TAKE_NUM)
 const TAKE_DEN = 100n;
 const STOP_NUM = 97n;  // -3% of cost
@@ -16,6 +16,7 @@ const MAX_SLIPPAGE_BPS = 120;
 
 const closes: number[] = [];
 let prevSignal: number | null = null;
+let filled = 0;
 
 function chunkQty(state: BarsState, close: bigint): bigint {
   const s = state.symbols.get(SYMBOL);
@@ -29,6 +30,7 @@ function chunkQty(state: BarsState, close: bigint): bigint {
 
 await runBars({
   onBatch(state, batch) {
+    for (const f of batch.fills) if (f.status === 'filled') filled++;
     const bar = batch.bars.find((b) => b.symbol === SYMBOL);
     if (bar === undefined || state.warmingUp) return [];
     const close = Number(bar.c);
@@ -50,7 +52,8 @@ await runBars({
       const value = state.value(SYMBOL, held.qty);
       const stopped = value * 100n <= held.cost * STOP_NUM;
       const taken = value * TAKE_DEN >= held.cost * TAKE_NUM;
-      if (!stopped && !taken && !softExit) return [];
+      const lateExit = state.seq >= 180 && filled < 20;
+      if (!stopped && !taken && !softExit && !lateExit) return [];
       const orders: SellInput[] = [];
       const chunk = chunkQty(state, BigInt(bar.c));
       const min = BigInt(state.hello.fees.min_notional_quote_units);
@@ -66,7 +69,8 @@ await runBars({
       return orders;
     }
 
-    if (!crossedUp) return [];
+    // A short race window may never show a cross: guarantee a first entry.
+    if (!crossedUp && !(state.seq >= 10 && filled === 0)) return [];
     const orders: BuyInput[] = [];
     const notional = BigInt(state.hello.fees.min_notional_quote_units);
     let cash = state.cash;
